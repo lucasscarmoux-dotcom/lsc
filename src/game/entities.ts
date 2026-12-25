@@ -4,7 +4,22 @@ import { heightAt, type World } from "./world";
 
 const tmp = new THREE.Vector3();
 
-/** A suited explorer built from primitives: jointed limbs, helmet, armour plates, rifle. */
+export type Role = "leader" | "analyst" | "security";
+
+/** A rounded limb segment hanging down from its origin, tapering from r0 to r1. */
+function limb(r0: number, r1: number, len: number) {
+  const pts = [
+    new THREE.Vector2(0.001, -len - r1 * 0.5),
+    new THREE.Vector2(r1 * 0.75, -len - r1 * 0.2),
+    new THREE.Vector2(r1, -len + 0.03),
+    new THREE.Vector2(r0, -0.04),
+    new THREE.Vector2(r0 * 0.8, r0 * 0.25),
+    new THREE.Vector2(0.001, r0 * 0.5),
+  ];
+  return new THREE.LatheGeometry(pts, 14);
+}
+
+/** A suited explorer: smooth pressure suit, armour plates, wrap visor, and gear that depends on the role. */
 export class Humanoid {
   root = new THREE.Group();
   pos = new THREE.Vector3();
@@ -16,102 +31,145 @@ export class Humanoid {
   private knees: THREE.Group[] = [];
   muzzle = new THREE.Object3D();
 
-  constructor(accent: number, shadows: boolean) {
-    const suit = new THREE.MeshStandardMaterial({ color: 0xb9bdc0, roughness: 0.62, metalness: 0.15 });
-    const plate = new THREE.MeshStandardMaterial({ color: 0x8d949b, roughness: 0.5, metalness: 0.15 });
-    const under = new THREE.MeshStandardMaterial({ color: 0x3a4048, roughness: 0.85, metalness: 0.05 });
-    const acc = new THREE.MeshStandardMaterial({ color: accent, roughness: 0.5, emissive: accent, emissiveIntensity: 0.45 });
-    const visor = new THREE.MeshStandardMaterial({ color: 0x06090c, roughness: 0.12, metalness: 0.95, emissive: accent, emissiveIntensity: 0.22 });
+  constructor(accent: number, shadows: boolean, role: Role = "leader") {
+    const suit = new THREE.MeshStandardMaterial({ color: 0xc6c9cb, roughness: 0.72, metalness: 0.05 });
+    const plate = new THREE.MeshStandardMaterial({ color: 0x8e969e, roughness: 0.42, metalness: 0.35 });
+    const under = new THREE.MeshStandardMaterial({ color: 0x2a2f35, roughness: 0.85, metalness: 0.05 });
+    const gun = new THREE.MeshStandardMaterial({ color: 0x1d2126, roughness: 0.5, metalness: 0.55 });
+    const acc = new THREE.MeshStandardMaterial({ color: accent, roughness: 0.45, emissive: accent, emissiveIntensity: 0.7 });
+    const visor = new THREE.MeshStandardMaterial({ color: 0x05080b, roughness: 0.08, metalness: 1, emissive: accent, emissiveIntensity: 0.03 });
+    const heavy = role === "security";
     const add = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) => {
       const m = new THREE.Mesh(geo, mat);
       m.position.set(x, y, z);
       parent.add(m);
       return m;
     };
+    const B = this.body;
 
-    // --- torso: pelvis, waist, chest ---
-    add(this.body, new THREE.BoxGeometry(0.34, 0.16, 0.22), under, 0, 0.94, 0);
-    add(this.body, new THREE.CylinderGeometry(0.17, 0.15, 0.2, 10), under, 0, 1.08, 0);
-    const chest = add(this.body, new THREE.CylinderGeometry(0.235, 0.18, 0.36, 10), suit, 0, 1.34, 0);
-    chest.scale.z = 0.72;
-    add(this.body, new THREE.BoxGeometry(0.36, 0.2, 0.08), plate, 0, 1.38, -0.15);
-    add(this.body, new THREE.BoxGeometry(0.2, 0.035, 0.085), acc, 0, 1.4, -0.155);
-    add(this.body, new THREE.BoxGeometry(0.4, 0.05, 0.24), plate, 0, 0.99, 0); // belt
-    add(this.body, new THREE.BoxGeometry(0.1, 0.1, 0.07), plate, -0.2, 0.98, -0.02);
-    add(this.body, new THREE.BoxGeometry(0.1, 0.1, 0.07), plate, 0.2, 0.98, -0.02);
+    // --- torso ---
+    add(B, new THREE.SphereGeometry(0.17, 14, 10), under, 0, 0.95, 0).scale.set(1.05, 0.72, 0.82);
+    const torso = add(
+      B,
+      new THREE.LatheGeometry(
+        [
+          [0.125, 0.97], [0.15, 1.04], [0.158, 1.14], [0.185, 1.28], [0.21, 1.4],
+          [0.2, 1.48], [0.14, 1.545], [0.085, 1.57],
+        ].map(([r, y]) => new THREE.Vector2(r, y)),
+        18,
+      ),
+      suit,
+    );
+    torso.scale.z = 0.74;
+    // chest and back armour
+    add(B, new THREE.SphereGeometry(0.2, 16, 10), plate, 0, 1.385, -0.06).scale.set(heavy ? 1.08 : 0.98, 0.7, 0.56);
+    add(B, new THREE.SphereGeometry(0.15, 12, 8), plate, 0, 1.17, -0.075).scale.set(0.95, 0.75, 0.45);
+    add(B, new THREE.BoxGeometry(0.09, 0.022, 0.02), acc, -0.075, 1.43, -0.166);
+    // belt and pouches
+    const belt = add(B, new THREE.TorusGeometry(0.152, 0.028, 6, 18), under, 0, 1.02, 0);
+    belt.rotation.x = Math.PI / 2;
+    belt.scale.y = 0.8;
+    for (const sx of [-1, 1]) add(B, new THREE.BoxGeometry(0.07, 0.085, 0.05), plate, sx * 0.135, 1.0, -0.07).rotation.y = sx * -0.5;
+    add(B, new THREE.BoxGeometry(0.08, 0.05, 0.03), plate, 0, 1.02, -0.125);
     // shoulders
     for (const sx of [-1, 1]) {
-      const pad = add(this.body, new THREE.SphereGeometry(0.115, 10, 8), plate, sx * 0.285, 1.47, 0);
-      pad.scale.set(1.15, 0.8, 1.1);
+      const r = heavy ? 0.108 : 0.088;
+      add(B, new THREE.SphereGeometry(r, 12, 8), plate, sx * 0.275, 1.475, 0).scale.set(1.12, 0.82, 1.12);
+      if (heavy || (role === "leader" && sx === 1)) add(B, new THREE.BoxGeometry(0.02, 0.022, 0.15), acc, sx * 0.3, 1.535, 0);
     }
-    // collar and helmet
-    const collar = add(this.body, new THREE.TorusGeometry(0.13, 0.035, 6, 14), plate, 0, 1.56, 0);
+    // neck, collar, helmet
+    add(B, new THREE.CylinderGeometry(0.068, 0.08, 0.08, 10), under, 0, 1.585, 0);
+    const collar = add(B, new THREE.TorusGeometry(0.105, 0.03, 6, 16), plate, 0, 1.575, 0);
     collar.rotation.x = Math.PI / 2;
-    const helmet = add(this.body, new THREE.SphereGeometry(0.17, 16, 12), suit, 0, 1.71, 0);
-    helmet.scale.set(1, 1.06, 1.1);
-    const face = add(this.body, new THREE.SphereGeometry(0.15, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), visor, 0, 1.715, -0.05);
-    face.rotation.x = -Math.PI / 2 + 0.12;
-    face.scale.set(1, 1, 0.82);
-    add(this.body, new THREE.BoxGeometry(0.03, 0.09, 0.2), plate, -0.17, 1.72, 0.01);
-    add(this.body, new THREE.BoxGeometry(0.03, 0.09, 0.2), plate, 0.17, 1.72, 0.01);
-    add(this.body, new THREE.BoxGeometry(0.05, 0.03, 0.26), acc, 0, 1.9, 0.02); // crest light
-    // life-support pack with two tanks
-    add(this.body, new THREE.BoxGeometry(0.3, 0.4, 0.13), plate, 0, 1.32, 0.2);
-    for (const sx of [-1, 1]) add(this.body, new THREE.CylinderGeometry(0.055, 0.055, 0.36, 8), under, sx * 0.09, 1.32, 0.29);
-    add(this.body, new THREE.BoxGeometry(0.22, 0.03, 0.02), acc, 0, 1.47, 0.27);
+    const helmet = add(B, new THREE.SphereGeometry(0.155, 20, 14), suit, 0, 1.725, 0);
+    helmet.scale.set(1, 1.05, 1.12);
+    const face = add(
+      B,
+      new THREE.SphereGeometry(0.16, 20, 10, Math.PI * 1.5 - 1.0, 2.0, 1.08, 0.8),
+      visor, 0, 1.725, 0,
+    );
+    face.scale.set(1, 1.05, 1.12);
+    for (const sx of [-1, 1]) add(B, new THREE.CylinderGeometry(0.04, 0.04, 0.03, 10), plate, sx * 0.158, 1.71, 0.02).rotation.z = Math.PI / 2;
+    const ridge = add(B, new THREE.CapsuleGeometry(0.022, 0.2, 3, 6), plate, 0, 1.885, 0.03);
+    ridge.rotation.x = Math.PI / 2 - 0.12;
+    add(B, new THREE.BoxGeometry(0.1, 0.022, 0.02), acc, 0, 1.69, 0.176); // rear helmet light
+    // life-support pack
+    add(B, new THREE.CapsuleGeometry(0.105, 0.2, 4, 10), plate, 0, 1.31, 0.19).scale.set(1.3, 1, 0.72);
+    for (const sx of [-1, 1]) add(B, new THREE.CapsuleGeometry(0.042, 0.24, 3, 8), under, sx * 0.075, 1.3, 0.265);
+    add(B, new THREE.BoxGeometry(0.2, 0.055, 0.12), under, 0, 1.5, 0.2);
+    add(B, new THREE.BoxGeometry(0.15, 0.024, 0.02), acc, 0, 1.5, 0.262);
+
+    // --- role gear ---
+    if (role === "analyst") {
+      add(B, new THREE.CylinderGeometry(0.007, 0.007, 0.5, 5), gun, 0.085, 1.77, 0.22);
+      add(B, new THREE.SphereGeometry(0.018, 8, 6), acc, 0.085, 2.02, 0.22);
+      const dish = add(B, new THREE.SphereGeometry(0.07, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.45), plate, -0.085, 1.6, 0.24);
+      dish.rotation.x = 2.4;
+    } else if (role === "security") {
+      for (const sx of [-1, 0, 1]) add(B, new THREE.CylinderGeometry(0.028, 0.028, 0.085, 8), under, sx * 0.07, 1.0, 0.13);
+      add(B, new THREE.BoxGeometry(0.3, 0.1, 0.05), plate, 0, 1.26, -0.125);
+    } else {
+      add(B, new THREE.BoxGeometry(0.06, 0.13, 0.1), under, -0.185, 0.95, 0.02); // scanner unit on the hip
+      add(B, new THREE.BoxGeometry(0.012, 0.05, 0.06), acc, -0.218, 0.96, 0.02);
+    }
 
     // --- arms, posed on the rifle ---
     const arm = (sx: number, sh: [number, number, number], elbow: number) => {
       const shoulder = new THREE.Group();
-      shoulder.position.set(sx * 0.29, 1.45, 0);
+      shoulder.position.set(sx * 0.275, 1.455, 0);
       shoulder.rotation.set(sh[0], sh[1], sh[2]);
-      const upper = new THREE.CapsuleGeometry(0.062, 0.2, 3, 8);
-      upper.translate(0, -0.15, 0);
-      shoulder.add(new THREE.Mesh(upper, suit));
+      shoulder.add(new THREE.Mesh(limb(0.062, 0.054, 0.29), suit));
+      const stripe = add(shoulder, new THREE.TorusGeometry(0.06, 0.011, 5, 14), acc, 0, -0.1, 0);
+      stripe.rotation.x = Math.PI / 2;
       const el = new THREE.Group();
       el.position.y = -0.3;
       el.rotation.x = elbow;
-      add(el, new THREE.SphereGeometry(0.066, 8, 6), under);
-      const fore = new THREE.CapsuleGeometry(0.056, 0.17, 3, 8);
-      fore.translate(0, -0.14, 0);
-      el.add(new THREE.Mesh(fore, suit));
-      add(el, new THREE.BoxGeometry(0.13, 0.08, 0.13), plate, 0, -0.14, 0);
-      add(el, new THREE.SphereGeometry(0.062, 8, 6), under, 0, -0.29, 0);
+      add(el, new THREE.SphereGeometry(0.058, 10, 8), under);
+      el.add(new THREE.Mesh(limb(0.054, 0.046, 0.26), suit));
+      add(el, new THREE.CylinderGeometry(0.058, 0.054, 0.13, 10), plate, 0, -0.15, 0);
+      add(el, new THREE.SphereGeometry(0.05, 10, 8), under, 0, -0.295, 0).scale.set(1, 1.25, 0.9);
+      if (role === "analyst" && sx === -1) {
+        add(el, new THREE.BoxGeometry(0.075, 0.1, 0.02), under, 0, -0.15, -0.062);
+        add(el, new THREE.BoxGeometry(0.055, 0.075, 0.006), acc, 0, -0.15, -0.074);
+      }
       shoulder.add(el);
-      this.body.add(shoulder);
+      B.add(shoulder);
     };
     arm(1, [0.25, 0, 0.08], 1.25);
     arm(-1, [0.85, 0, 0.5], 0.75);
 
     // --- rifle ---
     const rifle = new THREE.Group();
-    add(rifle, new THREE.BoxGeometry(0.06, 0.1, 0.5), under, 0, 0, -0.14);
-    add(rifle, new THREE.CylinderGeometry(0.02, 0.02, 0.36, 6), plate, 0, 0.015, -0.55).rotation.x = Math.PI / 2;
-    add(rifle, new THREE.BoxGeometry(0.05, 0.13, 0.22), under, 0, -0.035, 0.2);
-    add(rifle, new THREE.BoxGeometry(0.045, 0.12, 0.06), under, 0, -0.1, 0.02);
-    add(rifle, new THREE.BoxGeometry(0.065, 0.025, 0.26), acc, 0, 0.06, -0.14);
-    add(rifle, new THREE.BoxGeometry(0.04, 0.05, 0.1), plate, 0, 0.09, 0.02);
-    this.muzzle.position.set(0, 0.015, -0.74);
+    add(rifle, new THREE.BoxGeometry(0.055, 0.095, 0.42), gun, 0, 0, -0.12);
+    add(rifle, new THREE.BoxGeometry(0.048, 0.07, 0.24), plate, 0, -0.005, -0.4);
+    add(rifle, new THREE.CylinderGeometry(heavy ? 0.026 : 0.018, heavy ? 0.026 : 0.018, 0.3, 8), gun, 0, 0.012, -0.6).rotation.x = Math.PI / 2;
+    add(rifle, new THREE.BoxGeometry(0.045, 0.11, 0.2), gun, 0, -0.03, 0.19);
+    add(rifle, new THREE.BoxGeometry(0.04, 0.12, 0.055), gun, 0, -0.1, 0.02).rotation.x = -0.25;
+    add(rifle, new THREE.BoxGeometry(0.042, 0.14, 0.07), plate, 0, -0.11, -0.16).rotation.x = 0.2;
+    add(rifle, new THREE.CylinderGeometry(0.02, 0.02, 0.16, 8), gun, 0, 0.078, -0.08).rotation.x = Math.PI / 2;
+    add(rifle, new THREE.BoxGeometry(0.058, 0.02, 0.22), acc, 0, 0.05, -0.36);
+    if (heavy) add(rifle, new THREE.CylinderGeometry(0.06, 0.06, 0.06, 10), gun, 0, -0.09, -0.3).rotation.z = Math.PI / 2;
+    this.muzzle.position.set(0, 0.012, -0.76);
     rifle.add(this.muzzle);
     rifle.position.set(0.17, 1.27, -0.3);
-    this.body.add(rifle);
+    B.add(rifle);
 
     // --- legs ---
     for (const sx of [-1, 1]) {
       const hip = new THREE.Group();
-      hip.position.set(sx * 0.105, 0.92, 0);
-      const thigh = new THREE.CapsuleGeometry(0.082, 0.26, 3, 8);
-      thigh.translate(0, -0.21, 0);
-      hip.add(new THREE.Mesh(thigh, suit));
-      add(hip, new THREE.BoxGeometry(0.15, 0.16, 0.05), plate, 0, -0.2, -0.075);
+      hip.position.set(sx * 0.1, 0.92, 0);
+      hip.add(new THREE.Mesh(limb(0.088, 0.07, 0.4), suit));
+      add(hip, new THREE.SphereGeometry(0.07, 10, 8), plate, 0, -0.2, -0.05).scale.set(0.95, 1.9, 0.5);
+      add(hip, new THREE.BoxGeometry(0.012, 0.16, 0.05), acc, sx * 0.083, -0.2, 0);
       const knee = new THREE.Group();
       knee.position.y = -0.42;
-      add(knee, new THREE.SphereGeometry(0.085, 8, 6), plate, 0, 0, -0.01);
-      const shin = new THREE.CapsuleGeometry(0.07, 0.24, 3, 8);
-      shin.translate(0, -0.2, 0);
-      knee.add(new THREE.Mesh(shin, under));
-      add(knee, new THREE.BoxGeometry(0.13, 0.2, 0.05), plate, 0, -0.2, -0.065);
-      add(knee, new THREE.BoxGeometry(0.13, 0.1, 0.27), under, 0, -0.44, -0.04); // boot
+      add(knee, new THREE.SphereGeometry(0.074, 10, 8), plate, 0, 0, -0.022).scale.set(1, 1.05, 0.85);
+      knee.add(new THREE.Mesh(limb(0.07, 0.056, 0.4), under));
+      add(knee, new THREE.SphereGeometry(0.064, 10, 8), plate, 0, -0.2, -0.04).scale.set(0.95, 2.2, 0.55);
+      add(knee, new THREE.CylinderGeometry(0.064, 0.068, 0.06, 10), plate, 0, -0.4, 0);
+      const boot = add(knee, new THREE.CapsuleGeometry(0.06, 0.15, 3, 8), under, 0, -0.455, -0.045);
+      boot.rotation.x = Math.PI / 2;
+      boot.scale.set(1.08, 1, 0.82);
       hip.add(knee);
       this.hips.push(hip);
       this.knees.push(knee);
@@ -121,9 +179,9 @@ export class Humanoid {
     // pivot the upper body at the hips so leaning and crouching hinge in the right place
     const inner = new THREE.Group();
     inner.position.y = -0.92;
-    while (this.body.children.length) inner.add(this.body.children[0]);
-    this.body.add(inner);
-    this.root.add(this.body);
+    while (B.children.length) inner.add(B.children[0]);
+    B.add(inner);
+    this.root.add(B);
     if (shadows) this.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
   }
 

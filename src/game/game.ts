@@ -4,12 +4,13 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { initAudio, setMuted, sfx } from "./audio";
 import { Bolts, Humanoid, Sentinel, type SentinelCtx } from "./entities";
 import { CHANNEL_HEX, Pulse, Sparks, Trace, type TraceDef } from "./fx";
 import { setCommandHandler, store, type Command } from "./store";
 import { CLUES, CLUES_NEEDED, FLAVOR, SCENES, endingText, type Channel } from "./story";
-import { SITES, buildWorld, heightAt, type World } from "./world";
+import { SITES, SUN_DIR, buildWorld, heightAt, type World } from "./world";
 
 type Stage = "intro" | "tutorial" | "explore" | "goBreach" | "goCradle" | "cradleFight" | "marker" | "done";
 
@@ -93,29 +94,38 @@ export class Game {
 
     this.scene.fog = new THREE.FogExp2(0x8b9093, 0.0085);
     this.scene.background = new THREE.Color(0x8b9093);
-    this.scene.add(new THREE.HemisphereLight(0xb4c2d6, 0x4a4d52, 1.15));
-    this.sun = new THREE.DirectionalLight(0xffe9d2, 2.7);
+    this.scene.add(new THREE.HemisphereLight(0xb4c2d6, 0x4a4d52, 0.7));
+    this.sun = new THREE.DirectionalLight(0xffdcb8, 3.1);
     this.sun.castShadow = !this.lowSpec;
     this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
     sc.left = sc.bottom = -48;
     sc.right = sc.top = 48;
     sc.near = 1;
-    sc.far = 220;
+    sc.far = 260;
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.05;
     this.scene.add(this.sun, this.sun.target);
 
     this.world = buildWorld(this.lowSpec);
     this.scene.add(this.world.group, this.bolts.group, this.sparks.group, this.pulse.mesh);
+    {
+      // reflections and soft ambient light taken from the sky itself
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.add(this.world.sky.clone());
+      this.scene.environment = pmrem.fromScene(envScene, 0, 1, 1000).texture;
+      this.scene.environmentIntensity = 0.75;
+      pmrem.dispose();
+    }
 
     this.player = new Humanoid(0xff7a2a, !this.lowSpec);
     this.scene.add(this.player.root);
-    for (const [accent, slot] of [
-      [0x35d6ff, [-3.4, -1.3]],
-      [0xffd23a, [3.7, -0.7]],
-    ] as [number, [number, number]][]) {
-      const h = new Humanoid(accent, !this.lowSpec);
+    for (const [accent, slot, role] of [
+      [0x35d6ff, [-3.4, -1.3], "analyst"],
+      [0xffd23a, [3.7, -0.7], "security"],
+    ] as [number, [number, number], "analyst" | "security"][]) {
+      const h = new Humanoid(accent, !this.lowSpec, role);
       this.scene.add(h.root);
       this.squad.push({ h, slot, fireT: Math.random(), speed: 0 });
     }
@@ -145,6 +155,22 @@ export class Game {
       );
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.55, 0.6, 0.9));
+      this.composer.addPass(
+        new ShaderPass({
+          uniforms: { tDiffuse: { value: null }, uTime: { value: 0 } },
+          vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+          fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+            void main(){ vec4 c = texture2D(tDiffuse, vUv);
+              float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+              // cool shadows, warm highlights, a little more contrast, darkened corners
+              c.rgb *= mix(vec3(0.9, 0.98, 1.1), vec3(1.07, 1.0, 0.92), smoothstep(0.03, 0.55, l));
+              c.rgb = mix(vec3(l), c.rgb, 1.08);
+              c.rgb *= smoothstep(-0.02, 0.2, l) * 0.25 + 0.8;
+              vec2 q = vUv - 0.5;
+              c.rgb *= 1.0 - 0.55 * smoothstep(0.35, 0.95, length(q * vec2(1.0, 0.8)) * 1.5);
+              gl_FragColor = c; }`,
+        }),
+      );
       this.composer.addPass(new OutputPass());
     }
 
@@ -748,7 +774,7 @@ export class Game {
       if (this.toastT <= 0) store.set({ toast: null });
     }
 
-    this.sun.position.set(this.player.pos.x - 60, this.player.pos.y + 70, this.player.pos.z + 45);
+    this.sun.position.copy(SUN_DIR).multiplyScalar(130).add(this.player.pos);
     this.sun.target.position.copy(this.player.pos);
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);

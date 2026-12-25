@@ -63,7 +63,10 @@ export function mulberry(seed: number) {
 }
 
 
-/** Adds world-space detail to a standard material: window grids on tall walls, grime everywhere. */
+/** Direction the sunlight comes from. Shared by the sky, the planet and the scene light. */
+export const SUN_DIR = new THREE.Vector3(-0.78, 0.42, 0.46).normalize();
+
+/** Adds world-space detail to a standard material: façades on tall walls, paving and ash on the ground. */
 function weather(mat: THREE.MeshStandardMaterial, ground: boolean) {
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -85,34 +88,78 @@ function weather(mat: THREE.MeshStandardMaterial, ground: boolean) {
         "#include <common>",
         `#include <common>
         varying vec3 vWP; varying vec3 vWN; varying float vTall;
+        float lfGloss = 0.0;
         float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float vnoise(vec2 p){ vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }`,
+          return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
+        float fbm(vec2 p){ return vnoise(p) * 0.5 + vnoise(p * 2.1 + 7.0) * 0.3 + vnoise(p * 4.7 + 19.0) * 0.2; }`,
       )
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.12, lfGloss);")
       .replace(
         "#include <color_fragment>",
         ground
           ? `#include <color_fragment>
           {
-            float n = vnoise(vWP.xz * 0.09) * 0.5 + vnoise(vWP.xz * 0.45) * 0.3 + vnoise(vWP.xz * 2.3) * 0.2;
-            float crack = smoothstep(0.47, 0.5, vnoise(vWP.xz * 0.3 + 40.0)) * (1.0 - smoothstep(0.5, 0.53, vnoise(vWP.xz * 0.3 + 40.0)));
-            diffuseColor.rgb *= (0.62 + 0.75 * n) * (1.0 - crack * 0.22);
+            vec2 p = vWP.xz;
+            // paved ground: the plaza, the hall forecourt, the cradle and two avenues
+            float pave = 1.0 - smoothstep(27.0, 33.0, distance(p, vec2(0.0, 20.0)));
+            pave = max(pave, 1.0 - smoothstep(26.0, 31.0, distance(p, vec2(72.0, -5.0))));
+            pave = max(pave, 1.0 - smoothstep(22.0, 27.0, distance(p, vec2(65.0, -95.0))));
+            pave = max(pave, (1.0 - smoothstep(5.5, 7.0, abs(p.x))) * step(-112.0, p.y) * step(p.y, 96.0));
+            pave = max(pave, (1.0 - smoothstep(4.5, 6.0, abs(p.y + 5.0))) * step(-105.0, p.x) * step(p.x, 95.0));
+            float drift = fbm(p * 0.07 + 3.0);
+            pave *= smoothstep(0.34, 0.5, drift + 0.12 * vnoise(p * 0.9));
+            // ash: soft dunes and fine grain
+            float dune = 0.5 + 0.5 * sin(p.x * 0.55 + fbm(p * 0.12) * 9.0 + p.y * 0.2);
+            float ash = 0.8 + 0.3 * fbm(p * 0.25) + 0.12 * dune + 0.1 * vnoise(p * 3.1);
+            // slabs: seams, per-slab tone, cracks, stains
+            vec2 cell = p / 3.0; vec2 id = floor(cell); vec2 f = fract(cell);
+            float seam = smoothstep(0.0, 0.025, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
+            float cn = vnoise(p * 1.1 + 40.0);
+            float crack = smoothstep(0.014, 0.0, abs(cn - 0.5)) * step(0.5, vnoise(p * 0.13 + 9.0));
+            float slab = (0.5 + 0.22 * h21(id)) * (0.55 + 0.45 * seam) * (1.0 - 0.5 * crack) * (0.8 + 0.3 * fbm(p * 0.6));
+            diffuseColor.rgb *= mix(ash, slab, pave);
+            diffuseColor.rgb *= mix(vec3(1.0), vec3(0.93, 0.97, 1.06), pave);
           }`
           : `#include <color_fragment>
           {
             vec3 n = normalize(vWN);
-            float wall = (1.0 - smoothstep(0.4, 0.7, abs(n.y))) * vTall;
+            float vert = 1.0 - smoothstep(0.4, 0.7, abs(n.y));
+            float wall = vert * vTall;
             float u = abs(n.x) > abs(n.z) ? vWP.z : vWP.x;
-            vec2 cell = vec2(u / 2.4, vWP.y / 3.4);
+            float side = floor(n.x * 2.0) * 7.0 + floor(n.z * 2.0) * 13.0;
+            vec2 cell = vec2(u / 2.6, vWP.y / 3.3);
             vec2 id = floor(cell); vec2 f = fract(cell);
-            float r = h21(id + floor(n.xz * 2.0) * 7.0);
-            float win = step(0.2, f.x) * step(f.x, 0.8) * step(0.3, f.y) * step(f.y, 0.86);
-            float open = step(0.3, r);
-            float shade = 1.0 - wall * win * open * (0.5 + 0.38 * r);
-            float band = 1.0 - wall * 0.3 * step(f.y, 0.07);
-            float grime = vnoise(vec2(u, vWP.y) * 0.35) * 0.6 + vnoise(vec2(u * 3.0, vWP.y * 0.4)) * 0.4;
-            float soot = mix(1.0, 0.55 + 0.6 * grime, 0.75);
-            diffuseColor.rgb *= shade * band * soot;
+            float r = h21(id + side);
+            float r2 = h21(id * 1.7 + side + 3.1);
+            float bay = step(0.5, mod(id.x + side, 5.0));          // every fifth bay is a blank pier
+            vec2 d = min(f - vec2(0.17, 0.27), vec2(0.83, 0.85) - f); // > 0 inside the opening
+            float dm = min(d.x, d.y);
+            float has = bay * step(0.1, r);
+            float open = smoothstep(0.0, 0.012, dm) * has;
+            float frame = smoothstep(-0.05, -0.035, dm) * (1.0 - smoothstep(0.0, 0.012, dm)) * has;
+            float glass = step(0.72, r) * step(vnoise(vec2(u, vWP.y) * 1.3 + r * 9.0), 0.62);
+            // inside an opening: dark, darker toward the head, with a mullion and sometimes surviving glass
+            float inner = 0.1 + 0.16 * (1.0 - f.y) + 0.05 * r2;
+            float mull = step(0.5, r2) * step(abs(f.x - 0.5), 0.018) + step(0.75, r2) * step(abs(f.y - 0.6), 0.012);
+            inner = mix(inner, 0.42, clamp(mull, 0.0, 1.0));
+            vec3 base = diffuseColor.rgb;
+            float sill = smoothstep(0.27, 0.25, f.y) * smoothstep(0.2, 0.22, f.y) * step(0.14, f.x) * step(f.x, 0.86) * has;
+            float streak = smoothstep(0.55, 0.9, vnoise(vec2(u * 1.6, vWP.y * 0.07) + side)) * (0.4 + 0.6 * smoothstep(0.27, 0.0, f.y) * has);
+            float band = step(f.y, 0.045);
+            float seamV = step(f.x, 0.012) * (1.0 - bay) + step(f.x, 0.008);
+            float grime = fbm(vec2(u, vWP.y) * 0.33 + side);
+            float scorch = smoothstep(0.56, 0.74, fbm(vec2(u, vWP.y) * 0.055 + side * 0.37));
+            float foot = mix(0.55, 1.0, smoothstep(-0.5, 3.0, vWP.y));
+            vec3 wallCol = base * (0.72 + 0.5 * grime) * (1.0 + 0.16 * frame + 0.2 * sill) * (1.0 - 0.3 * band) * (1.0 - 0.25 * seamV)
+              * (1.0 - 0.4 * streak) * (1.0 - 0.5 * scorch) * foot;
+            vec3 glassCol = vec3(0.2, 0.25, 0.31) * (0.7 + 0.5 * f.y);
+            vec3 openCol = mix(base * inner, glassCol, glass);
+            lfGloss = wall * open * glass;
+            // everything else: fine grain, dust on upward faces, soot near the ground
+            float dust = smoothstep(0.6, 0.95, n.y);
+            vec3 plain = base * (0.74 + 0.42 * fbm(vWP.xz * 0.7 + vWP.y * 0.9)) * (1.0 + 0.22 * dust) * mix(0.72, 1.0, smoothstep(-0.3, 1.6, vWP.y));
+            diffuseColor.rgb = mix(plain, mix(wallCol, openCol, open), wall);
           }`,
       );
   };
@@ -135,6 +182,8 @@ export interface World {
   resolve(p: THREE.Vector3, radius: number): THREE.Vector3;
   update(t: number, cam: THREE.Vector3): void;
   markerGlow: THREE.Mesh;
+  /** The sky dome, also used to build the reflection environment. */
+  sky: THREE.Mesh;
   modulePedestal: THREE.Group;
   boardConsole: THREE.Group;
 }
@@ -143,6 +192,7 @@ export function buildWorld(lowSpec: boolean): World {
   const group = new THREE.Group();
   const rnd = mulberry(4107);
   const boxes: BoxSpec[] = [];
+  const rocks: BoxSpec[] = [];
   const colliders: Aabb[] = [];
 
   const solid = (x: number, z: number, sx: number, sz: number, h: number, shade: number, tint?: number) => {
@@ -161,7 +211,7 @@ export function buildWorld(lowSpec: boolean): World {
       const px = x + Math.cos(a) * d;
       const pz = z + Math.sin(a) * d;
       const s = (0.4 + rnd() * 1.6) * scale;
-      boxes.push({
+      (rnd() < 0.62 ? rocks : boxes).push({
         x: px, y: heightAt(px, pz) + s * 0.15, z: pz,
         sx: s * (0.6 + rnd()), sy: s * (0.3 + rnd() * 0.5), sz: s * (0.6 + rnd()),
         rx: (rnd() - 0.5) * 0.9, ry: rnd() * 3, rz: (rnd() - 0.5) * 0.9,
@@ -195,7 +245,59 @@ export function buildWorld(lowSpec: boolean): World {
         sx: w * 1.12, sy: 0.35, sz: d * 1.12, shade: shade - 0.1,
       });
     }
-    debris(x, z, Math.max(w, d) * 1.1, lowSpec ? 6 : 12);
+    // the top floors are stripped to the frame: columns, beams and bent reinforcement
+    const fx = x + (rnd() - 0.5) * 2, fz = z + (rnd() - 0.5) * 2;
+    const fw = cw * 1.25, fd = cd * 1.25;
+    const levels = lowSpec ? 1 : 1 + Math.floor(rnd() * 2);
+    for (let l = 0; l < levels; l++) {
+      const by = y + l * 3.3;
+      for (let i = 0; i < 3; i++) {
+        for (let j = 0; j < 3; j++) {
+          if (rnd() < 0.3 + l * 0.25) continue;
+          const ch = 3.3 * (rnd() < 0.25 ? 0.4 + rnd() * 0.4 : 1);
+          boxes.push({
+            x: fx + (i - 1) * fw * 0.5, y: by + ch / 2, z: fz + (j - 1) * fd * 0.5,
+            sx: 0.5, sy: ch, sz: 0.5, rz: (rnd() - 0.5) * 0.08, rx: (rnd() - 0.5) * 0.08, shade: shade - 0.08,
+          });
+        }
+      }
+      for (let i = 0; i < 3; i++) {
+        if (rnd() < 0.35) continue;
+        const along = rnd() < 0.5;
+        boxes.push({
+          x: fx + (along ? 0 : (i - 1) * fw * 0.5), y: by + 3.3, z: fz + (along ? (i - 1) * fd * 0.5 : 0),
+          sx: along ? fw * (0.6 + rnd() * 0.5) : 0.45, sy: 0.45, sz: along ? 0.45 : fd * (0.6 + rnd() * 0.5),
+          rz: along ? (rnd() - 0.5) * 0.25 : 0, rx: along ? 0 : (rnd() - 0.5) * 0.25, shade: shade - 0.1,
+        });
+      }
+    }
+    for (let i = 0; i < (lowSpec ? 3 : 8); i++) {
+      const len = 1.2 + rnd() * 2.6;
+      boxes.push({
+        x: fx + (rnd() - 0.5) * fw * 1.1, y: y + len * 0.4 + rnd() * 2, z: fz + (rnd() - 0.5) * fd * 1.1,
+        sx: 0.07, sy: len, sz: 0.07, rx: (rnd() - 0.5) * 1.1, rz: (rnd() - 0.5) * 1.1, shade: 0.14,
+      });
+    }
+    // a floor slab that has dropped at one end and hangs off the face
+    const hs = rnd() < 0.5 ? -1 : 1, onX = rnd() < 0.5;
+    boxes.push({
+      x: x + (onX ? hs * (w / 2 + 1.6) : (rnd() - 0.5) * w * 0.4), y: heightAt(x, z) + h * (0.36 + rnd() * 0.14),
+      z: z + (onX ? (rnd() - 0.5) * d * 0.4 : hs * (d / 2 + 1.6)),
+      sx: onX ? 4.6 : w * 0.55, sy: 0.32, sz: onX ? d * 0.55 : 4.6,
+      rz: onX ? -hs * (0.5 + rnd() * 0.4) : 0, rx: onX ? 0 : hs * (0.5 + rnd() * 0.4), shade: shade - 0.06,
+    });
+    // rubble banked against the foot of the walls
+    for (let i = 0; i < (lowSpec ? 4 : 10); i++) {
+      const onXs = rnd() < 0.5, sgn = rnd() < 0.5 ? -1 : 1;
+      const px = x + (onXs ? sgn * (w / 2 + 0.6 + rnd() * 1.4) : (rnd() - 0.5) * w);
+      const pz = z + (onXs ? (rnd() - 0.5) * d : sgn * (d / 2 + 0.6 + rnd() * 1.4));
+      const sc = 0.9 + rnd() * 1.7;
+      rocks.push({
+        x: px, y: heightAt(px, pz) + sc * 0.12, z: pz, sx: sc * (1 + rnd()), sy: sc * (0.5 + rnd() * 0.5), sz: sc * (1 + rnd()),
+        ry: rnd() * 3, rx: (rnd() - 0.5) * 0.5, shade: 0.24 + rnd() * 0.2,
+      });
+    }
+    debris(x, z, Math.max(w, d) * 1.1, lowSpec ? 6 : 14);
   };
 
   // --- plaza ring ---
@@ -284,6 +386,22 @@ export function buildWorld(lowSpec: boolean): World {
     debris(c.x, c.z, 24, lowSpec ? 12 : 30, 0.9);
   }
 
+  // --- street furniture along the two avenues: lamp posts, some standing, some down ---
+  for (let i = 0; i < 22; i++) {
+    const ns = i < 12;
+    const t = ns ? -100 + (i % 6) * 34 + 8 : -92 + ((i - 12) % 5) * 38;
+    const sgn = (ns ? i < 6 : i < 17) ? -1 : 1;
+    const x = ns ? sgn * 7.6 : t, z = ns ? t : -5 + sgn * 6.8;
+    if (Math.hypot(x, z - 20) < 12 || Math.hypot(x - 72, z + 5) < 30) continue;
+    const g = heightAt(x, z);
+    if (rnd() < 0.4) {
+      boxes.push({ x, y: g + 0.14, z, sx: 0.22, sy: 6.5, sz: 0.22, rx: Math.PI / 2, ry: rnd() * 3, rz: 0.03, shade: 0.2 });
+      continue;
+    }
+    solid(x, z, 0.26, 0.26, 6.2, 0.2);
+    boxes.push({ x: ns ? x - sgn * 0.8 : x, y: g + 6.1, z: ns ? z : z - sgn * 0.8, sx: ns ? 1.8 : 0.16, sy: 0.14, sz: ns ? 0.16 : 1.8, shade: 0.2 });
+  }
+
   // scattered far rubble so the open ground is never empty
   for (let i = 0; i < (lowSpec ? 30 : 70); i++) {
     const x = (rnd() - 0.5) * 250, z = (rnd() - 0.5) * 240 - 10;
@@ -307,6 +425,40 @@ export function buildWorld(lowSpec: boolean): World {
       mesh.setMatrixAt(i, m);
       if (b.tint !== undefined) col.setHex(b.tint).multiplyScalar(0.4 + b.shade);
       else col.setRGB(b.shade * 0.98, b.shade * 1.04, b.shade * 1.16);
+      mesh.setColorAt(i, col);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.castShadow = !lowSpec;
+    mesh.receiveShadow = !lowSpec;
+    mesh.computeBoundingSphere();
+    group.add(mesh);
+  }
+
+  // --- instanced rubble: faceted chunks rather than cubes ---
+  {
+    const geo = new THREE.IcosahedronGeometry(0.62, 1);
+    const gp = geo.attributes.position;
+    for (let i = 0; i < gp.count; i++) {
+      const x = gp.getX(i), y = gp.getY(i), z = gp.getZ(i);
+      const k = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+      const f = 0.72 + 0.5 * (k - Math.floor(k));
+      gp.setXYZ(i, x * f, y * f, z * f);
+    }
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0.02 });
+    weather(mat, false);
+    const mesh = new THREE.InstancedMesh(geo, mat, rocks.length);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const col = new THREE.Color();
+    rocks.forEach((b, i) => {
+      e.set(b.rx ?? 0, b.ry ?? 0, b.rz ?? 0);
+      q.setFromEuler(e);
+      m.compose(new THREE.Vector3(b.x, b.y, b.z), q, new THREE.Vector3(b.sx, b.sy, b.sz));
+      mesh.setMatrixAt(i, m);
+      col.setRGB(b.shade * 0.98, b.shade * 1.03, b.shade * 1.14);
       mesh.setColorAt(i, col);
     });
     mesh.instanceMatrix.needsUpdate = true;
@@ -345,24 +497,41 @@ export function buildWorld(lowSpec: boolean): World {
   }
 
   // --- sky: gradient dome, ringed planet, far skyline ---
+  let sky: THREE.Mesh;
   {
-    const skyGeo = new THREE.SphereGeometry(600, 24, 12);
-    const sky = new THREE.Mesh(
+    const skyGeo = new THREE.SphereGeometry(600, 32, 16);
+    sky = new THREE.Mesh(
       skyGeo,
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         depthWrite: false,
         fog: false,
         uniforms: {
-          top: { value: new THREE.Color(0x2c3644) },
-          mid: { value: new THREE.Color(0x6f7b87) },
+          top: { value: new THREE.Color(0x232d3b) },
+          mid: { value: new THREE.Color(0x66737f) },
           low: { value: new THREE.Color(0x8b9093) },
+          sun: { value: SUN_DIR },
         },
         vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-        fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 low; varying vec3 vDir;
-          void main(){ float h = clamp(vDir.y, -0.1, 1.0);
-            vec3 c = mix(low, mid, smoothstep(-0.05, 0.18, h));
+        fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 low; uniform vec3 sun; varying vec3 vDir;
+          float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float vn(vec2 p){ vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
+          float fbm(vec2 p){ return vn(p) * 0.5 + vn(p * 2.03 + 11.0) * 0.27 + vn(p * 4.1 + 23.0) * 0.15 + vn(p * 8.3) * 0.08; }
+          void main(){
+            vec3 d = normalize(vDir);
+            float h = clamp(d.y, -0.1, 1.0);
+            vec3 c = mix(low, mid, smoothstep(-0.05, 0.2, h));
             c = mix(c, top, smoothstep(0.15, 0.9, h));
+            float s = max(dot(d, sun), 0.0);
+            // high streaked cloud, lit warm toward the sun
+            vec2 q = d.xz / (max(d.y, 0.0) + 0.22);
+            float cl = smoothstep(0.42, 0.78, fbm(q * vec2(0.9, 2.2) + vec2(3.0, 0.0))) * smoothstep(0.0, 0.25, d.y);
+            vec3 cloud = mix(vec3(0.62, 0.66, 0.7), vec3(1.0, 0.86, 0.7), pow(s, 3.0));
+            c = mix(c, cloud, cl * 0.55);
+            // the sun through ash: a soft disc and a wide warm haze
+            c += vec3(1.0, 0.8, 0.58) * (pow(s, 6.0) * 0.28 + pow(s, 40.0) * 0.5);
+            c += vec3(1.0, 0.93, 0.82) * smoothstep(0.9993, 0.9998, s) * 4.0;
             gl_FragColor = vec4(c, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -375,12 +544,37 @@ export function buildWorld(lowSpec: boolean): World {
 
     const planet = new THREE.Group();
     const body = new THREE.Mesh(
-      new THREE.SphereGeometry(70, 32, 20),
-      new THREE.MeshBasicMaterial({ color: 0x9aa7b5, fog: false, transparent: true, opacity: 0.55, depthWrite: false }),
+      new THREE.SphereGeometry(70, 48, 28),
+      new THREE.ShaderMaterial({
+        fog: false, transparent: true, depthWrite: false,
+        uniforms: { sun: { value: SUN_DIR } },
+        vertexShader: `varying vec3 vN; varying vec3 vP; void main(){ vN = normalize(mat3(modelMatrix) * normal); vP = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `uniform vec3 sun; varying vec3 vN; varying vec3 vP;
+          void main(){ vec3 n = normalize(vN);
+            float lit = smoothstep(-0.15, 0.55, dot(n, sun));
+            float bands = 0.5 + 0.5 * sin(vP.y * 0.21 + sin(vP.x * 0.05) * 1.5);
+            vec3 col = mix(vec3(0.6, 0.66, 0.74), vec3(0.86, 0.8, 0.72), bands);
+            gl_FragColor = vec4(col * (0.25 + 0.95 * lit), 0.16 + 0.7 * lit);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+      }),
     );
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(92, 140, 64),
-      new THREE.MeshBasicMaterial({ color: 0xc4ccd4, fog: false, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.RingGeometry(92, 150, 96, 1),
+      new THREE.ShaderMaterial({
+        fog: false, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        vertexShader: `varying float vR; void main(){ vR = length(position.xy); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `varying float vR;
+          void main(){ float t = (vR - 92.0) / 58.0;
+            float b = 0.55 + 0.45 * sin(t * 46.0) * sin(t * 13.0 + 1.0);
+            float gap = smoothstep(0.02, 0.05, abs(t - 0.56));
+            gl_FragColor = vec4(vec3(0.8, 0.83, 0.87), 0.34 * b * gap * smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.9, t));
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+      }),
     );
     ring.rotation.x = Math.PI / 2 - 0.35;
     ring.rotation.y = 0.3;
@@ -628,6 +822,7 @@ export function buildWorld(lowSpec: boolean): World {
     raycast,
     resolve,
     markerGlow,
+    sky,
     modulePedestal,
     boardConsole,
     update(t, cam) {
