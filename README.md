@@ -50,3 +50,4 @@ A scanner pulse is heard by nearby sentinels, so choose where you pulse.
 - `public/models/soldier.glb` is the "Vanguard" character from Adobe Mixamo, taken from the
   three.js examples. Mixamo characters and animations are free to use in games, including
   commercial ones, but are not open source: do not redistribute the file on its own.
+- `public/textures/*` are concrete, pavement and regolith maps from Poly Haven (CC0, public domain).

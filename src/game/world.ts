@@ -66,9 +66,30 @@ export function mulberry(seed: number) {
 /** Direction the sunlight comes from. Shared by the sky, the planet and the scene light. */
 export const SUN_DIR = new THREE.Vector3(-0.78, 0.42, 0.46).normalize();
 
+let surfaceTextures: Record<string, { value: THREE.Texture }> | null = null;
+/** Photo-scanned concrete, pavement and ash maps (Poly Haven, CC0), sampled in world space. */
+function surfaces() {
+  if (surfaceTextures) return surfaceTextures;
+  const loader = new THREE.TextureLoader();
+  const load = (file: string, srgb: boolean) => {
+    const t = loader.load(`/textures/${file}.jpg`);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return { value: t };
+  };
+  surfaceTextures = {
+    lfWallD: load("wall_diff", true), lfWallN: load("wall_nor", false),
+    lfPaveD: load("pave_diff", true), lfPaveN: load("pave_nor", false),
+    lfAshD: load("ash_diff", true), lfAshN: load("ash_nor", false),
+  };
+  return surfaceTextures;
+}
+
 /** Adds world-space detail to a standard material: façades on tall walls, paving and ash on the ground. */
 function weather(mat: THREE.MeshStandardMaterial, ground: boolean) {
   mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, surfaces());
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWP; varying vec3 vWN; varying float vTall;")
       .replace(
@@ -89,12 +110,37 @@ function weather(mat: THREE.MeshStandardMaterial, ground: boolean) {
         `#include <common>
         varying vec3 vWP; varying vec3 vWN; varying float vTall;
         float lfGloss = 0.0;
+        float lfPave = 0.0;
+        uniform sampler2D lfWallD; uniform sampler2D lfWallN;
+        uniform sampler2D lfPaveD; uniform sampler2D lfPaveN;
+        uniform sampler2D lfAshD; uniform sampler2D lfAshN;
         float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float vnoise(vec2 p){ vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
         float fbm(vec2 p){ return vnoise(p) * 0.5 + vnoise(p * 2.1 + 7.0) * 0.3 + vnoise(p * 4.7 + 19.0) * 0.2; }`,
       )
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.12, lfGloss);")
+      .replace("#include <normal_fragment_maps>", ground ? `#include <normal_fragment_maps>
+          {
+            vec3 wn = normalize(vWN);
+            vec3 na = mix(texture2D(lfAshN, vWP.xz / 6.0).xyz, texture2D(lfAshN, vWP.xz / 27.0 + 0.37).xyz, 0.45) * 2.0 - 1.0;
+            vec3 np = texture2D(lfPaveN, vWP.xz / 4.5).xyz * 2.0 - 1.0;
+            vec3 nm = mix(na * vec3(1.6, 1.6, 1.0), np * vec3(1.2, 1.2, 1.0), lfPave);
+            vec3 pw = normalize(vec3(1.0, 0.0, 0.0) * nm.x + vec3(0.0, 0.0, 1.0) * nm.y + wn * nm.z);
+            normal = normalize((viewMatrix * vec4(pw, 0.0)).xyz);
+          }` : `#include <normal_fragment_maps>
+          {
+            vec3 wn = normalize(vWN);
+            bool flatF = abs(wn.y) > 0.7;
+            bool xF = abs(wn.x) > abs(wn.z);
+            vec3 T = flatF ? vec3(1.0, 0.0, 0.0) : (xF ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
+            vec3 Bt = flatF ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+            vec2 nuv = flatF ? vWP.xz / 5.0 : vec2(xF ? vWP.z : vWP.x, vWP.y) / 5.0;
+            vec3 nm = texture2D(lfWallN, nuv).xyz * 2.0 - 1.0;
+            nm.xy *= 1.4 * (1.0 - lfGloss);
+            vec3 pw = normalize(T * nm.x + Bt * nm.y + wn * nm.z);
+            normal = normalize((viewMatrix * vec4(pw, 0.0)).xyz);
+          }`)
       .replace(
         "#include <color_fragment>",
         ground
@@ -118,8 +164,11 @@ function weather(mat: THREE.MeshStandardMaterial, ground: boolean) {
             float cn = vnoise(p * 1.1 + 40.0);
             float crack = smoothstep(0.014, 0.0, abs(cn - 0.5)) * step(0.5, vnoise(p * 0.13 + 9.0));
             float slab = (0.5 + 0.22 * h21(id)) * (0.55 + 0.45 * seam) * (1.0 - 0.0 * crack) * (0.8 + 0.3 * fbm(p * 0.6));
-            diffuseColor.rgb *= mix(ash, slab, pave);
-            diffuseColor.rgb *= mix(vec3(1.0), vec3(0.93, 0.97, 1.06), pave);
+            lfPave = pave;
+            vec3 ashT = mix(texture2D(lfAshD, p / 6.0).rgb, texture2D(lfAshD, p / 27.0 + 0.37).rgb, 0.45);
+            vec3 paveT = texture2D(lfPaveD, p / 4.5).rgb;
+            float ag = dot(ashT, vec3(0.333));
+            diffuseColor.rgb = mix(vec3(0.62, 0.65, 0.7) * (0.3 + 1.9 * ag) * (0.75 + 0.35 * ash), vec3(dot(paveT, vec3(0.333))) * 2.3 * slab * vec3(0.93, 0.97, 1.06), pave);
           }`
           : `#include <color_fragment>
           {
@@ -143,7 +192,9 @@ function weather(mat: THREE.MeshStandardMaterial, ground: boolean) {
             float inner = 0.1 + 0.16 * (1.0 - f.y) + 0.05 * r2;
             float mull = step(0.5, r2) * step(abs(f.x - 0.5), 0.018) + step(0.75, r2) * step(abs(f.y - 0.6), 0.012);
             inner = mix(inner, 0.42, clamp(mull, 0.0, 1.0));
-            vec3 base = diffuseColor.rgb;
+            vec2 wuv = abs(n.y) > 0.7 ? vWP.xz / 5.0 : vec2(u, vWP.y) / 5.0;
+            vec3 wt = texture2D(lfWallD, wuv).rgb;
+            vec3 base = diffuseColor.rgb * mix(vec3(dot(wt, vec3(0.333))), wt, 0.12) * 3.0;
             float sill = smoothstep(0.27, 0.25, f.y) * smoothstep(0.2, 0.22, f.y) * step(0.14, f.x) * step(f.x, 0.86) * has;
             float streak = smoothstep(0.55, 0.9, vnoise(vec2(u * 1.6, vWP.y * 0.07) + side)) * (0.4 + 0.6 * smoothstep(0.27, 0.0, f.y) * has);
             float band = step(f.y, 0.045);
