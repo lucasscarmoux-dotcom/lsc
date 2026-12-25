@@ -2,6 +2,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
+import { metal } from "./materials";
 import { heightAt, type World } from "./world";
 
 const tmp = new THREE.Vector3();
@@ -443,26 +444,62 @@ export class Sentinel {
     this.pos.copy(this.path[0]);
     this.home.copy(this.path[0]);
 
-    const metal = new THREE.MeshStandardMaterial({ color: 0x2a3138, roughness: 0.4, metalness: 0.35 });
-    const plate = new THREE.MeshStandardMaterial({ color: 0x6f7b86, roughness: 0.5, metalness: 0.25 });
+    const dark = metal("dark", 0x3d444c, 1.5, 0.45, 0.45);
+    const plate = metal("hull", 0x98a3ad, 1.5, 0.4, 0.4);
     this.eyeMat = new THREE.MeshStandardMaterial({ color: 0x05080a, emissive: EYE.patrol.clone(), emissiveIntensity: 3 });
     this.shell = new THREE.Group();
-    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.62, 1), metal);
-    core.scale.set(1, 1.25, 1);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), this.eyeMat);
-    eye.position.set(0, 0.08, -0.5);
-    const browL = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.5), plate);
-    browL.position.set(-0.42, 0.25, -0.1);
-    browL.rotation.z = 0.5;
-    const browR = browL.clone();
-    browR.position.x = 0.42;
-    browR.rotation.z = -0.5;
-    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.16, 1.1, 6), plate);
-    spike.position.y = -1.0;
-    spike.rotation.x = Math.PI;
-    this.ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.05, 6, 28), plate);
+    const part = (geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      this.shell.add(m);
+      return m;
+    };
+    // teardrop hull under a segmented carapace
+    part(
+      new THREE.LatheGeometry(
+        [[0.001, -1.0], [0.16, -0.82], [0.4, -0.46], [0.58, -0.05], [0.56, 0.3], [0.42, 0.58], [0.2, 0.76], [0.001, 0.82]].map(
+          ([r, y]) => new THREE.Vector2(r, y),
+        ),
+        24,
+      ),
+      dark,
+    );
+    for (let i = 0; i < 3; i++) {
+      const seg = part(new THREE.SphereGeometry(0.63, 20, 8, i * 2.094 + 0.75, 1.95, 0.12, 1.25), plate, 0, 0.06, 0);
+      seg.scale.set(1.02, 1.0, 1.02);
+    }
+    // the eye: a deep socket on the front, lit by the state colour
+    const socket = part(new THREE.CylinderGeometry(0.27, 0.33, 0.24, 18, 1, true), dark, 0, 0.05, -0.5);
+    socket.rotation.x = Math.PI / 2;
+    const iris = part(new THREE.TorusGeometry(0.2, 0.035, 8, 20), plate, 0, 0.05, -0.61);
+    iris.name = "iris";
+    part(new THREE.SphereGeometry(0.17, 16, 12), this.eyeMat, 0, 0.05, -0.5);
+    const seam = part(new THREE.TorusGeometry(0.6, 0.012, 6, 40), this.eyeMat, 0, -0.03, 0);
+    seam.rotation.x = Math.PI / 2;
+    // side vanes and hanging blades
+    for (const sx of [-1, 1]) {
+      const vane = part(new THREE.BoxGeometry(0.05, 0.62, 0.95), plate, sx * 0.72, 0.12, 0.12);
+      vane.rotation.z = sx * -0.28;
+      vane.rotation.x = 0.18;
+      part(new THREE.BoxGeometry(0.2, 0.08, 0.3), dark, sx * 0.62, 0.05, 0.05);
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + Math.PI / 3;
+      const blade = part(new THREE.ConeGeometry(0.075, 1.25, 5), plate, Math.sin(a) * 0.3, -1.05, Math.cos(a) * 0.3);
+      blade.rotation.set(Math.PI + Math.cos(a) * 0.22, 0, -Math.sin(a) * 0.22);
+    }
+    this.ring = new THREE.Mesh(new THREE.TorusGeometry(0.98, 0.03, 6, 40), plate);
     this.ring.rotation.x = Math.PI / 2;
-    this.shell.add(core, eye, browL, browR, spike, this.ring);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const node = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.07), dark);
+      node.position.set(Math.cos(a) * 0.98, Math.sin(a) * 0.98, 0);
+      node.rotation.z = a;
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.09), this.eyeMat);
+      lamp.position.copy(node.position);
+      this.ring.add(node, lamp);
+    }
+    this.shell.add(this.ring);
     if (shadows) this.shell.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
 
     // the vision wedge drawn on the ground, so stealth is readable

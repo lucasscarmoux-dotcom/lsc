@@ -1,6 +1,7 @@
 // Builds the landing site: terrain, ruins, the lander, the hall, the breach and the cradle.
 // Everything is procedural so the slice ships with no downloaded assets.
 import * as THREE from "three";
+import { metal } from "./materials";
 
 export interface Aabb {
   minX: number; maxX: number;
@@ -272,30 +273,58 @@ export function buildWorld(lowSpec: boolean): World {
   };
   const tower = (x: number, z: number, w: number, d: number, h: number, lean = 0) => {
     const shade = 0.3 + rnd() * 0.18;
-    solid(x, z, w, d, h * 0.55, shade);
-    // broken upper storeys: narrower, offset, not solid above head height
-    let y = heightAt(x, z) + h * 0.55;
-    let cw = w, cd = d;
-    const steps = 2 + Math.floor(rnd() * 3);
-    for (let i = 0; i < steps; i++) {
-      const sh = (h * 0.45) / steps;
-      cw *= 0.72 + rnd() * 0.2;
-      cd *= 0.72 + rnd() * 0.2;
-      boxes.push({
-        x: x + (rnd() - 0.5) * w * 0.3, y: y + sh / 2, z: z + (rnd() - 0.5) * d * 0.3,
-        sx: cw, sy: sh, sz: cd,
-        rz: lean * (i + 1) * 0.5 + (rnd() - 0.5) * 0.06, rx: (rnd() - 0.5) * 0.06,
-        shade: shade + (rnd() - 0.5) * 0.08,
-      });
-      y += sh;
+    const g = heightAt(x, z);
+    const fh = 3.3, th = 0.38;
+    const floors = Math.max(3, Math.round(h / fh));
+    const intact = Math.max(2, Math.round(floors * 0.55));
+    colliders.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, minY: g - 2, maxY: g + intact * fh });
+    // a dark core stands in for the interior of the lower floors
+    boxes.push({ x, y: g + (intact * fh) / 2 - 1, z, sx: w - 1.6, sy: intact * fh + 2, sz: d - 1.6, shade: 0.05 });
+    // each floor is real structure: a band at every slab line, piers between the openings, corner columns
+    for (let k = 0; k <= floors; k++) {
+      const ruin = k <= intact ? 0.03 : 0.22 + 0.6 * ((k - intact) / Math.max(1, floors - intact));
+      const ox = x + (k > intact ? lean * (k - intact) * 1.4 : 0);
+      const y0 = g + k * fh;
+      const sh = shade + (rnd() - 0.5) * 0.05;
+      if (k > intact && rnd() > ruin * 0.6) {
+        const part = rnd() < ruin ? 0.55 + rnd() * 0.3 : 1;
+        boxes.push({ x: ox + (1 - part) * w * 0.5 * (rnd() < 0.5 ? -1 : 1), y: y0 - 0.15, z, sx: (w - 0.5) * part, sy: 0.3, sz: d - 0.5, shade: sh - 0.08 });
+      }
+      for (let side = 0; side < 4; side++) {
+        const alongX = side < 2;
+        const len = alongX ? w : d;
+        const off = (side % 2 ? 1 : -1) * ((alongX ? d : w) / 2 - th / 2);
+        const bays = Math.max(2, Math.round(len / 2.75));
+        const bw = len / bays;
+        const put = (t: number, y: number, sl: number, sy: number, tilt = 0) => {
+          boxes.push({
+            x: alongX ? ox + t : ox + off, y, z: alongX ? z + off : z + t,
+            sx: alongX ? sl : th, sy, sz: alongX ? th : sl,
+            rz: alongX ? tilt : 0, rx: alongX ? 0 : tilt, shade: sh,
+          });
+        };
+        // band: lintel of the floor below, slab edge, sill of this floor
+        const bandH = k === 0 ? 2.9 : 1.75, bandY = k === 0 ? y0 - 0.5 : y0 + 0.075;
+        if (ruin < 0.1) put(0, bandY, len, bandH);
+        else {
+          for (let i = 0; i < bays; i++) {
+            if (rnd() < ruin) continue;
+            put(-len / 2 + (i + 0.5) * bw, bandY - (rnd() < ruin ? rnd() * 0.5 : 0), bw + 0.02, bandH * (rnd() < ruin ? 0.5 + rnd() * 0.4 : 1), rnd() < ruin * 0.5 ? (rnd() - 0.5) * 0.3 : 0);
+          }
+        }
+        if (k === floors) continue;
+        // piers and corner columns frame the openings of this floor
+        for (let i = 0; i <= bays; i++) {
+          if (i > 0 && i < bays && rnd() < ruin + 0.04) continue;
+          if ((i === 0 || i === bays) && (side % 2 === 1 || rnd() < ruin * 0.6)) { if (i === bays || side % 2 === 1) continue; }
+          const broken = rnd() < ruin;
+          const ph = broken ? 0.4 + rnd() * 0.8 : 1.6;
+          put(-len / 2 + i * bw + (i === 0 ? th / 2 : i === bays ? -th / 2 : 0), y0 + 0.93 + ph / 2, i === 0 || i === bays ? th : 0.6, ph, broken ? (rnd() - 0.5) * 0.2 : 0);
+        }
+      }
     }
-    // exposed floor slabs
-    for (let i = 0; i < 3; i++) {
-      boxes.push({
-        x: x + (rnd() - 0.5) * 2, y: heightAt(x, z) + h * (0.2 + i * 0.14), z: z + (rnd() - 0.5) * 2,
-        sx: w * 1.12, sy: 0.35, sz: d * 1.12, shade: shade - 0.1,
-      });
-    }
+    const y = g + (floors + 0.3) * fh * 0.94;
+    const cw = w * 0.62, cd = d * 0.62;
     // the top floors are stripped to the frame: columns, beams and bent reinforcement
     const fx = x + (rnd() - 0.5) * 2, fz = z + (rnd() - 0.5) * 2;
     const fw = cw * 1.25, fd = cd * 1.25;
@@ -674,37 +703,77 @@ export function buildWorld(lowSpec: boolean): World {
   const boardConsole = new THREE.Group();
   {
     const c = SITES.lander;
-    const hull = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.6, metalness: 0.2 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.7, metalness: 0.15 });
-    const accent = new THREE.MeshStandardMaterial({ color: 0xd9722c, roughness: 0.6, metalness: 0.2 });
+    const hull = metal("hull", 0xc3c8ce, 3, 0.55, 0.2);
+    const dark = metal("dark", 0x4a5159, 2, 0.6, 0.3);
+    const accent = new THREE.MeshStandardMaterial({ color: 0xd9722c, roughness: 0.55, metalness: 0.3 });
+    const glass = new THREE.MeshStandardMaterial({ color: 0x0b1116, roughness: 0.08, metalness: 0.9, emissive: 0x1a5a70, emissiveIntensity: 0.5 });
+    const glow = new THREE.MeshStandardMaterial({ color: 0x1a1208, emissive: 0xffb060, emissiveIntensity: 2.2 });
     const lander = new THREE.Group();
-    const bodyGeo = new THREE.CylinderGeometry(5, 6.5, 5, 8);
-    const body = new THREE.Mesh(bodyGeo, hull);
-    body.position.y = 5.5;
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 5, 2.5, 8), hull);
-    top.position.y = 9.2;
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(6.56, 6.56, 0.5, 8), accent);
-    band.position.y = 3.6;
-    const cockpit = new THREE.Mesh(
-      new THREE.BoxGeometry(4.5, 1.6, 2.5),
-      new THREE.MeshStandardMaterial({ color: 0x10161c, roughness: 0.2, metalness: 0.8, emissive: 0x1a5a70, emissiveIntensity: 0.6 }),
-    );
-    cockpit.position.set(0, 7.4, -4.2);
-    lander.add(body, top, band, cockpit);
+    const put = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      lander.add(m);
+      return m;
+    };
+    // hull: heat-shield skirt, main body, shoulder, crown
+    put(new THREE.CylinderGeometry(6.5, 6.0, 0.7, 16), dark, 0, 3.05, 0);
+    put(new THREE.CylinderGeometry(5.1, 6.3, 4.3, 16), hull, 0, 5.5, 0);
+    put(new THREE.CylinderGeometry(3.1, 5.1, 2.6, 16), hull, 0, 8.95, 0);
+    put(new THREE.SphereGeometry(3.1, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), hull, 0, 10.25, 0).scale.y = 0.55;
+    put(new THREE.TorusGeometry(6.32, 0.18, 6, 32), accent, 0, 3.6, 0).rotation.x = Math.PI / 2;
+    put(new THREE.TorusGeometry(5.12, 0.12, 6, 32), dark, 0, 7.65, 0).rotation.x = Math.PI / 2;
+    // cockpit glazing wrapped around the front, and the open hatch above the ramp
+    for (let i = -2; i <= 2; i++) {
+      const a = -Math.PI / 2 + i * 0.3;
+      const pane = put(new THREE.BoxGeometry(1.25, 1.15, 0.2), glass, Math.cos(a) * 4.15, 8.9, Math.sin(a) * 4.15);
+      pane.rotation.y = -a + Math.PI / 2;
+      pane.rotation.x = -0.62;
+      pane.rotation.order = "YXZ";
+    }
+    put(new THREE.BoxGeometry(3.3, 3.4, 0.5), dark, 0, 4.9, -5.55).rotation.x = 0.27;
+    put(new THREE.BoxGeometry(2.6, 2.8, 0.2), glow, 0, 4.85, -5.75).rotation.x = 0.27;
+    // engines under the skirt, thruster pods on the shoulder
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      put(new THREE.CylinderGeometry(0.55, 1.15, 1.5, 12, 1, true), dark, Math.cos(a) * 3.1, 2.0, Math.sin(a) * 3.1);
+      const pod = put(new THREE.BoxGeometry(0.9, 0.7, 0.9), dark, Math.cos(a + 0.78) * 5.0, 7.9, Math.sin(a + 0.78) * 5.0);
+      pod.rotation.y = -(a + 0.78);
+    }
+    // landing gear: main strut, brace, piston and pad
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.7, 6.5, 0.7), dark);
-      leg.position.set(Math.cos(a) * 7.2, 2.6, Math.sin(a) * 7.2);
-      leg.rotation.z = -Math.cos(a) * 0.45;
-      leg.rotation.x = Math.sin(a) * 0.45;
-      const foot = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.5, 0.4, 8), dark);
-      foot.position.set(Math.cos(a) * 8.6, 0.2, Math.sin(a) * 8.6);
-      lander.add(leg, foot);
+      const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+      const strut = (from: THREE.Vector3, to: THREE.Vector3, r: number, mat: THREE.Material) => {
+        const len = from.distanceTo(to);
+        const m = put(new THREE.CylinderGeometry(r, r, len, 8), mat, 0, 0, 0);
+        m.position.copy(from).add(to).multiplyScalar(0.5);
+        m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.clone().sub(from).normalize());
+      };
+      const foot = dir.clone().multiplyScalar(9.2).setY(0.45);
+      const knee = dir.clone().multiplyScalar(7.6).setY(2.6);
+      strut(dir.clone().multiplyScalar(5.6).setY(6.2), knee, 0.26, hull);
+      strut(dir.clone().multiplyScalar(5.9).setY(3.3), knee, 0.16, dark);
+      strut(knee, foot, 0.17, dark);
+      put(new THREE.CylinderGeometry(1.25, 1.45, 0.3, 12), dark, foot.x, 0.18, foot.z);
+      put(new THREE.SphereGeometry(0.32, 10, 8), hull, knee.x, knee.y, knee.z);
     }
-    const ramp = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.25, 8), dark);
-    ramp.position.set(0, 1.7, -8.2);
+    // ramp with side rails
+    const ramp = put(new THREE.BoxGeometry(3.2, 0.22, 8.4), dark, 0, 1.72, -8.6);
     ramp.rotation.x = -0.4;
-    lander.add(ramp);
+    for (const sx of [-1, 1]) {
+      const rail = put(new THREE.BoxGeometry(0.14, 0.5, 8.4), hull, sx * 1.66, 1.95, -8.6);
+      rail.rotation.x = -0.4;
+    }
+    for (let i = 0; i < 6; i++) {
+      const tread = put(new THREE.BoxGeometry(3.0, 0.05, 0.16), accent, 0, 0.42 + i * 0.52, -11.75 + i * 1.23);
+      tread.rotation.x = -0.4;
+    }
+    // mast, dish and running lights
+    put(new THREE.CylinderGeometry(0.06, 0.09, 3.6, 6), dark, 1.2, 12.6, 0.8);
+    const dish = put(new THREE.SphereGeometry(0.9, 14, 6, 0, Math.PI * 2, 0, 0.9), hull, -1.3, 11.7, 0.6);
+    dish.rotation.set(2.3, 0, 0.3);
+    put(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff4030 }), 1.2, 14.45, 0.8);
+    for (const sx of [-1, 1]) put(new THREE.SphereGeometry(0.14, 8, 6), new THREE.MeshBasicMaterial({ color: sx < 0 ? 0xff4030 : 0x40ff80 }), sx * 5.9, 4.4, -2.4);
     const lamp = new THREE.PointLight(0xffc890, lowSpec ? 0 : 60, 30, 2);
     lamp.position.set(0, 4, -7);
     lander.add(lamp);
