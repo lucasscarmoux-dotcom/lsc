@@ -1,10 +1,46 @@
 // Characters: the suited humans and the sentinel machines.
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { heightAt, type World } from "./world";
 
 const tmp = new THREE.Vector3();
 
 export type Role = "leader" | "analyst" | "security";
+
+// The squad uses one rigged, animated soldier model. Until it has loaded (or if it fails to),
+// each figure shows a simple stand-in built from primitives.
+let soldier: { scene: THREE.Object3D; clips: THREE.AnimationClip[] } | null = null;
+let soldierRequested = false;
+const soldierWaiting: (() => void)[] = [];
+export function loadCharacterModel() {
+  if (soldierRequested) return;
+  soldierRequested = true;
+  new GLTFLoader().load(
+    "/models/soldier.glb",
+    (g) => {
+      soldier = { scene: g.scene, clips: g.animations };
+      soldierWaiting.splice(0).forEach((f) => f());
+    },
+    undefined,
+    (e) => console.warn("Character model failed to load; using the stand-in figures.", e),
+  );
+}
+
+const RIFLE_ROT: [number, number, number] = [2.2, 0, 0];
+
+interface Rig {
+  mixer: THREE.AnimationMixer;
+  idle: THREE.AnimationAction;
+  walk: THREE.AnimationAction;
+  run: THREE.AnimationAction;
+  hips: THREE.Object3D;
+  spine: THREE.Object3D;
+  upLegs: THREE.Object3D[];
+  legs: THREE.Object3D[];
+  hipScale: number;
+  kit?: THREE.Object3D;
+}
 
 /** A rounded limb segment hanging down from its origin, tapering from r0 to r1. */
 function limb(r0: number, r1: number, len: number) {
@@ -30,8 +66,10 @@ export class Humanoid {
   private hips: THREE.Group[] = [];
   private knees: THREE.Group[] = [];
   muzzle = new THREE.Object3D();
+  private rig: Rig | null = null;
+  private disposed = false;
 
-  constructor(accent: number, shadows: boolean, role: Role = "leader") {
+  constructor(private accent: number, private shadows: boolean, private role: Role = "leader") {
     const suit = new THREE.MeshStandardMaterial({ color: 0xc6c9cb, roughness: 0.72, metalness: 0.05 });
     const plate = new THREE.MeshStandardMaterial({ color: 0x8e969e, roughness: 0.42, metalness: 0.35 });
     const under = new THREE.MeshStandardMaterial({ color: 0x2a2f35, roughness: 0.85, metalness: 0.05 });
@@ -183,11 +221,144 @@ export class Humanoid {
     B.add(inner);
     this.root.add(B);
     if (shadows) this.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    if (soldier) this.useModel();
+    else soldierWaiting.push(() => this.useModel());
+  }
+
+  /** Swaps the stand-in for the rigged soldier model. */
+  private useModel() {
+    if (!soldier || this.disposed) return;
+    const model = cloneSkinned(soldier.scene);
+    const tint = new THREE.Color(this.role === "security" ? 0xb9b4a6 : this.role === "analyst" ? 0xaeb9c4 : 0xc4c4c2);
+    model.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = this.shadows;
+      m.frustumCulled = false;
+      const mat = (m.material as THREE.MeshStandardMaterial).clone();
+      if (/visor/i.test(mat.name)) {
+        mat.color.set(0x0a0f14);
+        mat.roughness = 0.1;
+        mat.metalness = 1;
+        mat.emissive = new THREE.Color(this.accent);
+        mat.emissiveIntensity = 0.35;
+      } else {
+        // the model ships in tan camouflage: pull it to the pale ash-grey suit of the concept art
+        mat.metalness = 0.15;
+        mat.roughness = 0.62;
+        mat.envMapIntensity = 0.8;
+        const t = { value: tint };
+        mat.onBeforeCompile = (sh) => {
+          sh.uniforms.lfTint = t;
+          sh.fragmentShader = sh.fragmentShader
+            .replace("#include <common>", "#include <common>\nuniform vec3 lfTint;")
+            .replace(
+              "#include <map_fragment>",
+              `#include <map_fragment>
+              { float g = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+                float plate = smoothstep(0.1, 0.32, g);
+                diffuseColor.rgb = mix(vec3(g) * 0.55, lfTint * (0.35 + 1.5 * g), plate); }`,
+            );
+        };
+      }
+      m.material = mat;
+    });
+    const find = (n: string) => model.getObjectByName("mixamorig" + n)!;
+    const mixer = new THREE.AnimationMixer(model);
+    const act = (n: string) => {
+      const a = mixer.clipAction(THREE.AnimationClip.findByName(soldier!.clips, n)!);
+      a.play();
+      return a;
+    };
+    this.rig = {
+      mixer, idle: act("Idle"), walk: act("Walk"), run: act("Run"),
+      hips: find("Hips"), spine: find("Spine"),
+      upLegs: [find("LeftUpLeg"), find("RightUpLeg")], legs: [find("LeftLeg"), find("RightLeg")],
+      hipScale: 1,
+    };
+    this.rig.mixer.timeScale = 1;
+    this.rig.idle.time = Math.random() * 2;
+    this.body.visible = false;
+    for (const h of this.hips) h.visible = false;
+    this.root.add(model);
+    model.updateMatrixWorld(true);
+    const ws = new THREE.Vector3();
+    this.rig.hips.getWorldScale(ws);
+    this.rig.hipScale = 1 / ws.y;
+
+    // gear carried on the skeleton: accent lights and a slung rifle on the back
+    const acc = new THREE.MeshStandardMaterial({ color: this.accent, emissive: this.accent, emissiveIntensity: 1.1, roughness: 0.4 });
+    const gun = new THREE.MeshStandardMaterial({ color: 0x1b1f24, roughness: 0.5, metalness: 0.6 });
+    const kit = new THREE.Group();
+    kit.scale.setScalar(this.rig.hipScale);
+    const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = this.shadows;
+      kit.add(m);
+      return m;
+    };
+    add(new THREE.BoxGeometry(0.16, 0.022, 0.02), acc, 0, 0.16, -0.155);
+    add(new THREE.BoxGeometry(0.03, 0.1, 0.02), acc, 0.1, 0.05, -0.15);
+    if (this.role === "analyst") {
+      add(new THREE.CylinderGeometry(0.006, 0.006, 0.55, 5), gun, 0.12, 0.42, -0.13);
+      add(new THREE.SphereGeometry(0.018, 8, 6), acc, 0.12, 0.7, -0.13);
+    }
+    find("Spine2").add(kit);
+    // rifle in the right hand
+    const rifle = new THREE.Group();
+    const radd = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = this.shadows;
+      rifle.add(m);
+      return m;
+    };
+    const heavy = this.role === "security";
+    radd(new THREE.BoxGeometry(0.05, 0.09, 0.44), gun, 0, 0.03, -0.1);
+    radd(new THREE.CylinderGeometry(heavy ? 0.024 : 0.016, heavy ? 0.024 : 0.016, 0.34, 8), gun, 0, 0.04, -0.48).rotation.x = Math.PI / 2;
+    radd(new THREE.BoxGeometry(0.042, 0.1, 0.2), gun, 0, 0.01, 0.2);
+    radd(new THREE.BoxGeometry(0.04, 0.13, 0.06), gun, 0, -0.07, -0.14);
+    radd(new THREE.BoxGeometry(0.054, 0.018, 0.2), acc, 0, 0.085, -0.2);
+    rifle.scale.setScalar(this.rig.hipScale);
+    rifle.position.set(0, 0.1 * this.rig.hipScale, 0.03 * this.rig.hipScale);
+    rifle.rotation.set(RIFLE_ROT[0], RIFLE_ROT[1], RIFLE_ROT[2]);
+    find("RightHand").add(rifle);
+    this.rig.kit = kit;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.rig?.mixer.stopAllAction();
   }
 
   /** speed in m/s drives the walk cycle. */
   animate(dt: number, speed: number, crouched: boolean) {
     this.crouch += ((crouched ? 1 : 0) - this.crouch) * Math.min(1, dt * 10);
+    if (this.rig) {
+      const r = this.rig;
+      const c = this.crouch;
+      const moving = Math.min(1, speed / 1.2);
+      const runW = Math.min(1, Math.max(0, (speed - 2.6) / 2.2));
+      const k = Math.min(1, dt * 9);
+      const to = (a: THREE.AnimationAction, w: number) => a.setEffectiveWeight(a.getEffectiveWeight() + (w - a.getEffectiveWeight()) * k);
+      to(r.idle, 1 - moving);
+      to(r.walk, moving * (1 - runW));
+      to(r.run, moving * runW);
+      r.walk.timeScale = Math.min(1.7, Math.max(0.7, speed / 1.7));
+      r.run.timeScale = Math.min(1.5, Math.max(0.8, speed / 5.2));
+      r.mixer.update(dt);
+      if (c > 0.01) {
+        // no crouch clip ships with the model, so bend the legs and spine on top of the animation
+        for (const b of r.upLegs) b.rotateX(-1.05 * c);
+        for (const b of r.legs) b.rotateX(1.75 * c);
+        r.spine.rotateX(0.45 * c);
+        r.hips.position.y -= 0.36 * c * r.hipScale;
+      }
+      this.root.position.copy(this.pos);
+      this.root.rotation.y = this.yaw;
+      return;
+    }
     this.walk += dt * (2.2 + speed * 1.35) * Math.min(1, speed);
     const swing = Math.min(1, speed / 4);
     const c = this.crouch;

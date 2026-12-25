@@ -44,3 +44,9 @@ A scanner pulse is heard by nearby sentinels, so choose where you pulse.
 - `src/game/world.ts` builds the site, `entities.ts` the squad and sentinels, `fx.ts` the scan
   traces, and `game.ts` runs the loop, input, combat and story stages.
 - `src/game/store.ts` passes state and commands between the engine and the React UI.
+
+## Assets and licences
+
+- `public/models/soldier.glb` is the "Vanguard" character from Adobe Mixamo, taken from the
+  three.js examples. Mixamo characters and animations are free to use in games, including
+  commercial ones, but are not open source: do not redistribute the file on its own.

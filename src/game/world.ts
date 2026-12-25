@@ -117,7 +117,7 @@ function weather(mat: THREE.MeshStandardMaterial, ground: boolean) {
             float seam = smoothstep(0.0, 0.025, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
             float cn = vnoise(p * 1.1 + 40.0);
             float crack = smoothstep(0.014, 0.0, abs(cn - 0.5)) * step(0.5, vnoise(p * 0.13 + 9.0));
-            float slab = (0.5 + 0.22 * h21(id)) * (0.55 + 0.45 * seam) * (1.0 - 0.5 * crack) * (0.8 + 0.3 * fbm(p * 0.6));
+            float slab = (0.5 + 0.22 * h21(id)) * (0.55 + 0.45 * seam) * (1.0 - 0.0 * crack) * (0.8 + 0.3 * fbm(p * 0.6));
             diffuseColor.rgb *= mix(ash, slab, pave);
             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.93, 0.97, 1.06), pave);
           }`

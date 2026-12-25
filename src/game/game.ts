@@ -6,7 +6,7 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { initAudio, setMuted, sfx } from "./audio";
-import { Bolts, Humanoid, Sentinel, type SentinelCtx } from "./entities";
+import { Bolts, Humanoid, Sentinel, loadCharacterModel, type SentinelCtx } from "./entities";
 import { CHANNEL_HEX, Pulse, Sparks, Trace, type TraceDef } from "./fx";
 import { setCommandHandler, store, type Command } from "./store";
 import { CLUES, CLUES_NEEDED, FLAVOR, SCENES, endingText, type Channel } from "./story";
@@ -119,6 +119,7 @@ export class Game {
       pmrem.dispose();
     }
 
+    loadCharacterModel();
     this.player = new Humanoid(0xff7a2a, !this.lowSpec);
     this.scene.add(this.player.root);
     for (const [accent, slot, role] of [
