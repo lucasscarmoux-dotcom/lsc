@@ -1,26 +1,46 @@
-# Alder Street
+# The Long Forgetting
 
-A landing page for a fictional in-person therapy practice in Minneapolis, built as a portfolio piece. Implemented in Next.js (App Router, TypeScript, CSS Modules) from the design in `../project/Alder Street.dc.html`.
+A third-person exploration game for the browser. Far in the future, a survey squad lands on a
+ruined world with a scanner that reads what the past left in the air: particles, scent and heat.
+The scanner gives traces, not answers. You read them, argue about them and commit to a theory.
 
-## Getting started
+This repository holds the first playable slice, **Landing Site One** (about 10–15 minutes):
+explore the ruin, pulse the scanner, record traces, sneak or fight past the sentinels left on
+guard, solve the deduction board, and reach one of several endings.
+
+## Run it
 
 ```bash
 npm install
+```
+
+```bash
 npm run dev
 ```
 
-Open http://localhost:3000.
+Then open http://localhost:3000.
 
-## Structure
+## Controls
 
-- `src/app/` — root layout, global tokens/resets (`globals.css`), the single page (`page.tsx`)
-- `src/components/` — one component + CSS Module per section (`Hero`, `Team`, `Groups`, `Booking`, `Faq`, ...)
-- `src/lib/images.ts` — the site's photo sources, all hotlinked to `img.magnific.com`
+| Action | Keyboard and mouse | Phone |
+| --- | --- | --- |
+| Move / run | WASD or arrows, Shift | Left pad |
+| Look | Mouse | Right side of the screen |
+| Fire | Left click | Fire |
+| Pulse the scanner | Q | Scan |
+| Scanner channel | 1, 2 | Channel |
+| Record a trace, use | E | Use |
+| Crouch | C | Crouch |
+| Pause / mute | P / M | Pause |
 
-## Images
+A scanner pulse is heard by nearby sentinels, so choose where you pulse.
 
-Photos are hotlinked rather than committed to the repo — see the comment at the top of `src/lib/images.ts` for why (the environment this was built in has no outbound network access to image CDNs, so the licensed files could not be downloaded) and how to self-host them instead.
+## How it is built
 
-## Interactivity
-
-The quick-call button and the booking form (`QuickCallForm.tsx`, `Booking.tsx`) are client components with local state that mirror the prototype's mocked behavior — they don't submit anywhere yet. Wire them up to a real intake endpoint before this goes live.
+- Next.js (App Router) and React for the page, HUD, dialogue and deduction board.
+- three.js for the 3D scene. The world, characters and effects are generated in code;
+  there are no downloaded art assets. Sound is synthesised with WebAudio.
+- `src/game/story.ts` holds all text: crew, clues, board questions, scenes and endings.
+- `src/game/world.ts` builds the site, `entities.ts` the squad and sentinels, `fx.ts` the scan
+  traces, and `game.ts` runs the loop, input, combat and story stages.
+- `src/game/store.ts` passes state and commands between the engine and the React UI.
